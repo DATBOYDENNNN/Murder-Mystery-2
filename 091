@@ -1,0 +1,203 @@
+local Library = loadstring(game:HttpGet('https://raw.githubusercontent.com/Rain-Design/Unnamed/main/Library.lua'))()
+Library.Theme = "Dark"
+
+-- ========== CONFIGURATION / STATE ==========
+local Config = {
+    -- Main Automation
+    autoCollect = false,
+    slideMove = false,
+    moveSpeed = 75,
+    
+    -- Combat / Aimbot
+    aimbotEnabled = false,
+    aimPart = "UpperTorso",
+    aimSmoothness = 0.15,
+    aimKey = Enum.KeyCode.Q,
+    
+    -- Visuals
+    playerESP = false,
+    coinESP = false,
+    wallsTransparent = false,
+    
+    -- Movement
+    walkSpeedEnabled = false,
+    walkSpeedValue = 50,
+    noClip = false,
+    infJump = false
+}
+
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+-- ========== UTILITIES ==========
+local function getMurderer()
+    for _, p in pairs(Players:GetPlayers()) do
+        if p.Backpack:FindFirstChild("Knife") or (p.Character and p.Character:FindFirstChild("Knife")) then
+            return p
+        end
+    end
+    return nil
+end
+
+local function findCoinContainer()
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj.Name == "CoinContainer" then return obj end
+    end
+    return nil
+end
+
+local function getClosestCoin(fromPos)
+    local container = findCoinContainer()
+    if not container then return nil end
+    local closest, shortestDist = nil, math.huge
+    
+    for _, v in pairs(container:GetChildren()) do
+        local part = v:FindFirstChildWhichIsA("BasePart")
+        -- EXTRA VALIDATION: Ensure coin is actually within map bounds (not fallen through)
+        if part and part.Transparency < 1 and part.Position.Y > -50 then
+            local dist = (fromPos - part.Position).Magnitude
+            if dist < shortestDist then
+                shortestDist = dist
+                closest = part
+            end
+        end
+    end
+    return closest
+end
+
+-- ========== UI SETUP ==========
+local Window = Library:Window({ Text = "MM2 ULTIMATE V80 - BOUNDARY FIX" })
+
+local MainTab = Window:Tab({ Text = "Main" })
+local CombatTab = Window:Tab({ Text = "Combat" })
+local VisualTab = Window:Tab({ Text = "Visuals" })
+local MiscTab = Window:Tab({ Text = "Movement" })
+
+-- MAIN (AUTOMATION)
+local FarmSection = MainTab:Section({ Text = "Automation" })
+FarmSection:Toggle({ Text = "Enable Fast Collect", Callback = function(b) Config.autoCollect = b end })
+FarmSection:Toggle({ Text = "Stay Within Map (Pathing)", Callback = function(b) Config.slideMove = b end })
+FarmSection:Slider({ Text = "Pathing Speed", Default = 75, Minimum = 20, Maximum = 150, Callback = function(v) Config.moveSpeed = v end })
+
+-- COMBAT (AIMBOT)
+local AimSection = CombatTab:Section({ Text = "Aimbot Settings" })
+AimSection:Toggle({ Text = "Aimbot (Keybind Toggled)", Callback = function(b) Config.aimbotEnabled = b end })
+AimSection:Bind({
+    Text = "Aimbot Keybind",
+    Default = Enum.KeyCode.Q,
+    Callback = function(key) Config.aimKey = key end
+})
+AimSection:Dropdown({ Text = "Aim Part", List = {"Head", "UpperTorso", "LowerTorso"}, Callback = function(v) Config.aimPart = v end })
+AimSection:Slider({ Text = "Smoothness", Default = 15, Minimum = 1, Maximum = 50, Callback = function(v) Config.aimSmoothness = v/100 end })
+
+-- VISUALS
+local RoleSection = VisualTab:Section({ Text = "Visuals" })
+RoleSection:Toggle({ Text = "Player Role ESP", Callback = function(b) Config.playerESP = b end })
+RoleSection:Toggle({ Text = "Coin ESP", Callback = function(b) Config.coinESP = b end })
+
+-- MOVEMENT
+local MoveSection = MiscTab:Section({ Text = "Movement" })
+MoveSection:Toggle({ Text = "Noclip", Callback = function(b) Config.noClip = b end })
+MoveSection:Slider({ Text = "Speed", Default = 50, Minimum = 16, Maximum = 200, Callback = function(v) Config.walkSpeedValue = v end })
+MoveSection:Toggle({ Text = "Enable Speed", Callback = function(b) Config.walkSpeedEnabled = b end })
+
+-- ========== CORE LOOPS ==========
+
+-- KEYBIND TOGGLE FOR AIMBOT
+UserInputService.InputBegan:Connect(function(input, processed)
+    if not processed and input.KeyCode == Config.aimKey then
+        Config.aimbotEnabled = not Config.aimbotEnabled
+        Library:Notification({
+            Title = "Aimbot",
+            Text = Config.aimbotEnabled and "Enabled" or "Disabled",
+            Duration = 2
+        })
+    end
+end)
+
+-- AIMBOT EXECUTION
+RunService.RenderStepped:Connect(function()
+    if Config.aimbotEnabled then
+        local target = getMurderer()
+        if target and target.Character and target.Character:FindFirstChild(Config.aimPart) then
+            local targetPart = target.Character[Config.aimPart]
+            local lookVector = CFrame.new(camera.CFrame.Position, targetPart.Position)
+            camera.CFrame = camera.CFrame:Lerp(lookVector, Config.aimSmoothness)
+        end
+    end
+end)
+
+-- BOUNDARY-SAFE COLLECTION
+task.spawn(function()
+    while task.wait(0.1) do
+        if Config.autoCollect then
+            local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local targetCoin = getClosestCoin(hrp.Position)
+                -- Only path if the coin is not too far below the map (prevents falling out)
+                if targetCoin and targetCoin.Position.Y > (hrp.Position.Y - 20) then
+                    if Config.slideMove then
+                        local targetPos = Vector3.new(targetCoin.Position.X, hrp.Position.Y, targetCoin.Position.Z)
+                        local dist = (hrp.Position - targetPos).Magnitude
+                        
+                        -- Safety check: don't path if it's over 150 studs away (likely a ghost coin outside)
+                        if dist < 150 then
+                            local t = TweenService:Create(hrp, TweenInfo.new(dist / Config.moveSpeed, Enum.EasingStyle.Linear), {Position = targetPos})
+                            t:Play()
+                            local s = tick()
+                            repeat task.wait() until (tick() - s) > (dist/Config.moveSpeed) or not targetCoin:IsDescendantOf(workspace)
+                        end
+                    end
+                    firetouchinterest(targetCoin, hrp, 0)
+                    task.wait(0.01)
+                    firetouchinterest(targetCoin, hrp, 1)
+                end
+            end
+        end
+    end
+end)
+
+-- ROLE ESP
+task.spawn(function()
+    while task.wait(1) do
+        for _, p in pairs(Players:GetPlayers()) do
+            if p ~= player and p.Character then
+                local highlight = p.Character:FindFirstChild("RoleHighlight")
+                if Config.playerESP then
+                    if not highlight then
+                        highlight = Instance.new("Highlight")
+                        highlight.Name = "RoleHighlight"
+                        highlight.Parent = p.Character
+                    end
+                    local hasKnife = p.Backpack:FindFirstChild("Knife") or p.Character:FindFirstChild("Knife")
+                    local hasGun = p.Backpack:FindFirstChild("Gun") or p.Character:FindFirstChild("Gun")
+                    highlight.FillColor = hasKnife and Color3.fromRGB(255,0,0) or (hasGun and Color3.fromRGB(0,100,255) or Color3.fromRGB(0,255,100))
+                elseif highlight then highlight:Destroy() end
+            end
+        end
+    end
+end)
+
+-- Noclip & Speed
+RunService.Stepped:Connect(function()
+    if player.Character then
+        if Config.noClip then
+            for _, v in pairs(player.Character:GetDescendants()) do
+                if v:IsA("BasePart") then v.CanCollide = false end
+            end
+        end
+        if Config.walkSpeedEnabled and player.Character:FindFirstChild("Humanoid") then
+            player.Character.Humanoid.WalkSpeed = Config.walkSpeedValue
+        end
+    end
+end)
+
+-- Anti-AFK
+player.Idled:Connect(function()
+    game:GetService("VirtualUser"):CaptureController()
+    game:GetService("VirtualUser"):ClickButton2(Vector2.new())
+end)
